@@ -1,0 +1,7 @@
+{
+  "now": "2030-01-01T10:00:00Z",
+  "dispatched_at": "2030-01-01T09:00:00Z",
+  "deadline": "2030-01-01T11:00:00Z",
+  "receipt_text": "Example task complete.\nDONE\n",
+  "receipt_modified": "2030-01-01T09:55:00Z"
+}
