@@ -1,47 +1,53 @@
 # Receipt Watchdog
 
-A small, dependency-free Python utility that classifies a task from its receipt,
-heartbeat and deadline. It returns a decision; your application chooses what to
-log or alert. It never contacts a service or restarts a process.
+**Your agent said "done." Was it?**
 
-中文摘要：这是一个零第三方依赖的任务回执与心跳检查工具。根据调用者提供的时间、
-派发时间、截止时间、心跳及回执，判断任务是否健康、心跳过期、处于宽限期、
-超时或已交付。它只返回判断结果，便于接入自己的任务队列或自动化系统。
+Multi-agent systems fail quietly: a worker reports completion but produced
+nothing, a process stays alive but stopped moving, a receipt says STARTED
+and never gets a second line. Receipt Watchdog is a small, dependency-free
+Python module that classifies a task from its receipt, heartbeat and
+deadline — so "done", "stalled" and "fake-dead" stop looking the same.
 
-## Why / 为什么
+中文摘要：智能体说"做完了"，到底是真做完、卡住了、还是假死？这是一个零第三方依赖的
+任务回执与心跳判断工具：根据调用者提供的时间、派发时间、截止时间、心跳及回执，给出
+明确分类，便于接入自己的任务队列或自动化系统。它只返回判断结果，不联系任何服务、
+不重启任何进程。
 
-Old receipts must not complete a new run. A STARTED note must not count as a
-finished task. Missing heartbeats should be distinguishable from missed
-completion deadlines. This module makes those rules explicit and testable with
-an injected clock, without requiring a dashboard, server or scheduler.
+## Try it in 30 seconds / 30 秒上手
 
-旧回执不能关闭新任务，STARTED 不能当作完成，心跳过期与任务超时也应分别处理。
-通过显式传入时钟，可以在没有服务器或调度器的情况下测试这些边界。
+Requires Python 3.9 or later. No package installation — copy
+`receipt_watchdog.py` into your project, or run it from this repository:
 
-## Install / 安装
-
-Requires Python 3.9 or later. Copy `receipt_watchdog.py` into your project, or
-run it directly from this repository. No package installation is required.
-
-需要 Python 3.9 或更新版本。复制单个模块到项目中，或直接在仓库目录运行即可。
-
-## Usage / 用法
-
-From the repository root / 在仓库根目录运行：
-
-```sh
+```bash
 python receipt_watchdog.py examples/healthy.json
+# {"classification": "HEALTHY", "heartbeat_age_minutes": 10.0, "should_alert": false, "stale_runs": 0}
+
 python receipt_watchdog.py examples/delivered.json
 python -B -m unittest discover -s tests -v
 ```
 
-The first example prints / 第一个示例输出：
+需要 Python 3.9 或更新版本。无需安装：复制单个模块到项目中，或在仓库目录直接运行。
 
-```json
-{"classification": "HEALTHY", "heartbeat_age_minutes": 10.0, "should_alert": false, "stale_runs": 0}
-```
+## What it decides / 五类判定
 
-As a library / 作为模块调用：
+Rules are evaluated in this order / 按以下顺序判断：
+
+| Classification | Meaning |
+|---|---|
+| `DELIVERED` | Last nonempty receipt line is exactly `DONE`, modified strictly after dispatch. Takes precedence over a missed deadline. |
+| `OVERDUE` | Now is strictly more than the grace period past the deadline. |
+| `DEADLINE_GRACE` | At the deadline, or within its grace period. |
+| `STALE` | Before the deadline, but heartbeat is missing, predates dispatch, or is strictly older than the stale threshold. |
+| `HEALTHY` | None of the above. |
+
+`should_alert` is true for `OVERDUE`, or on the second and later consecutive
+`STALE` observations; every other state resets `stale_runs` to zero. The
+stale count measures observations, not elapsed duration.
+
+旧回执不能关闭新任务，STARTED 不能当作完成，心跳过期与任务超时分别处理。
+超时、或连续两次心跳过期时建议告警；其他状态重置连续计数。
+
+## Use as a library / 作为模块调用
 
 ```python
 from receipt_watchdog import observe
@@ -55,49 +61,41 @@ result = observe(
 print(result.classification)
 ```
 
-All timestamps must include a timezone. `now`, `dispatched_at` and `deadline`
-are required; other arguments are optional. `receipt_modified` is the timestamp
-of the receipt supplied by the caller, not a filesystem lookup performed by the
-module. `receipt_text` defaults to empty, `stale_runs` to zero, `stale_minutes`
-to 45 and `grace_minutes` to 15. The caller owns trustworthy timestamps and
-persists the returned `stale_runs` between observations.
+All timestamps must include a timezone. `now`, `dispatched_at` and
+`deadline` are required; the rest are optional (`receipt_text` defaults to
+empty, `stale_runs` to zero, `stale_minutes` to 45, `grace_minutes` to 15).
+Future receipts/heartbeats, naive timestamps, and invalid thresholds or
+dispatch order raise `ValueError`. Invalid CLI input exits 2; a successful
+classification exits 0 even when it recommends an alert.
 
-所有时间戳必须包含时区。调用者提供可信的回执内容、修改时间并保存连续过期次数；
-模块本身不会读取回执文件或自动获取当前时间。
+所有时间戳必须包含时区。未来时间、无时区时间及非法阈值会报错；命令行成功返回
+判断时退出码为 0，输入非法时为 2。
 
-## Rules / 判断规则
+## Scope and limits / 范围与局限
 
-Rules are evaluated in this order / 按以下顺序判断：
+Read this before you rely on it:
 
-1. `DELIVERED`: the last nonempty line is exactly `DONE` and the receipt was
-   modified strictly after dispatch. Delivery takes precedence over a missed deadline.
-2. `OVERDUE`: now is strictly more than the grace period after the deadline.
-3. `DEADLINE_GRACE`: now is at the deadline or within its grace period.
-4. `STALE`: before the deadline, heartbeat is missing, predates dispatch or is
-   strictly older than the stale threshold.
-5. `HEALTHY`: none of the above.
+- It judges signals you supply. It does **not** verify that a receipt's
+  contents are truthful, read receipt files, fetch the current time, contact
+  a service, or restart anything. The caller owns trustworthy timestamps
+  and persists the returned `stale_runs` between observations.
+- Examples are synthetic. There are no service clients, deployment code,
+  automatic recovery, task records, or private configuration in this repo.
+- Serialize observations per task, so concurrent observers do not lose the
+  stale counter.
 
-`should_alert` is true for `OVERDUE`, or on the second and later consecutive
-`STALE` observations. Every other state resets `stale_runs` to zero. The stale
-count measures observations, not elapsed duration. Future receipts/heartbeats,
-naive timestamps, thresholds outside zero to one billion minutes (inclusive),
-nonfinite thresholds and invalid dispatch order raise `ValueError`.
-Invalid CLI input exits 2 with a generic error; successful
-classification exits 0 even if the decision recommends an alert.
+请先看清局限：本工具只判断调用者提供的信号，**不验证回执内容的真实性**，不读回执
+文件、不自动获取当前时间、不联系服务、不做自动恢复。示例均为虚构数据。同一任务的
+观察结果应按顺序更新，避免并发覆盖计数。
 
-回执最后一个非空行必须为 DONE，且修改时间必须晚于本次派发。超时和连续两次心跳
-过期会建议告警；其他状态重置连续次数。未来时间、无时区时间及非法阈值会报错。
-命令行成功返回判断时退出码为 0，输入非法时为 2。
+## Maintenance / 维护
 
-## Scope / 范围
+This tool is extracted from a real multi-agent operations setup, and that
+setup is its first user: problems found in daily use become test cases,
+fixes ship as small releases, and changes are recorded honestly. Issues and
+edge cases are welcome — especially receipts that were misjudged.
 
-This is a fresh, generic implementation of receipt/heartbeat decision concepts
-from local task watchdog tooling. It includes synthetic examples only. It does
-not include service clients, deployment code, automatic recovery, task records,
-private configuration or research data. Integrations should serialize updates
-for each task so concurrent observers do not lose the stale counter.
-
-这是从任务监控实践中整理的通用判断逻辑；示例均为虚构数据。实际接入时，同一任务
-的观察结果应按顺序更新，避免并发覆盖计数。此工具不验证回执内容的真实性。
+本工具来自真实的多智能体运维实践，那套系统就是它的第一个用户：日常用出的问题
+转成测试用例，修复以小版本发布，变更如实记录。欢迎提 issue，尤其是被误判的回执案例。
 
 MIT licensed. See `LICENSE`.
